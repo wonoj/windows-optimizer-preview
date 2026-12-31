@@ -1,0 +1,102 @@
+name: Windows Experimental packaging
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-optimizer-rc-validation
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.event.repository.private == true
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+    steps:
+      - name: Check out tested RC source
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check SDK, Desktop Runtime and NTFS
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expectedSource = $env:GITHUB_SHA
+          $source = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $source -ne $expectedSource) { throw "Unexpected RC source revision." }
+          $sku = Get-CimInstance Win32_OperatingSystem
+          "Source: $source"
+          "OS: $($sku.Caption) $($sku.BuildNumber)"
+          "Runner image: $env:ImageOS $env:ImageVersion"
+          "Process architecture: $([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)"
+          "UserInteractive: $([Environment]::UserInteractive)"
+          if ($sku.ProductType -ne 3 -or $sku.OperatingSystemSKU -ne 8 -or $sku.BuildNumber -ne '26100') {
+            throw "The runner is outside the verified Windows Server Datacenter qualification profile."
+          }
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -notmatch '^10\.0\.4\d{2}$' -or [version]$sdk -lt [version]'10.0.405') { throw "RC SDK 10.0.405 or a compatible servicing patch is required." }
+          "SDK: $sdk"
+          $runtimes = dotnet --list-runtimes
+          if ($LASTEXITCODE -ne 0) { throw "Cannot list runtime inventory." }
+          foreach ($framework in @('Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App')) {
+            $pattern = '^' + [regex]::Escape($framework) + ' (10\.0\.\d+)\s'
+            $found = $false
+            foreach ($line in $runtimes) {
+              if ($line -match $pattern -and [version]$Matches[1] -ge [version]'10.0.16') { $found = $true; break }
+            }
+            if (-not $found) { throw "Missing serviced x64 $framework 10.0 runtime." }
+          }
+          $drive = [System.IO.DriveInfo]::new($env:SystemDrive)
+          if ($drive.DriveFormat -ne 'NTFS') { throw "The disposable fixture parent is not on NTFS." }
+          $fixture = (New-Item -ItemType Directory -Path (Join-Path $drive.RootDirectory.FullName "optimizer-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT")).FullName
+          "Fixture filesystem: $($drive.DriveFormat)"
+          "OPTIMIZER_NTFS_TEMP=$fixture" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build regression tests and publish x64 offline
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $feed = (New-Item -ItemType Directory -Path (Join-Path $env:OPTIMIZER_NTFS_TEMP 'empty-feed')).FullName
+          dotnet restore WindowsOptimizer.slnx -p:NativeSafetyTests=true -p:QualifyNativeQuarantine=true -p:QualifyDownloadArchives=true --source $feed --disable-parallel -m:1
+          dotnet build WindowsOptimizer.slnx -c Release -p:NativeSafetyTests=true -p:QualifyNativeQuarantine=true -p:QualifyDownloadArchives=true --no-restore -m:1
+          dotnet restore src/Optimizer.Windows -r win-x64 -p:SelfContained=false -p:EnableRuntimePackDownload=false -p:QualifyNativeQuarantine=true -p:QualifyDownloadArchives=true --source $feed -m:1
+          dotnet publish src/Optimizer.Windows -c Release -r win-x64 --no-self-contained --no-restore -o out/win-x64 -p:EnableRuntimePackDownload=false -p:QualifyNativeQuarantine=true -p:QualifyDownloadArchives=true -m:1
+          Get-FileHash -Algorithm SHA256 (Resolve-Path ./out/win-x64/WindowsOptimizer.exe).Path
+
+      - name: Run protection, regressions and native smoke under a standard user
+        run: ./.github/scripts/validate-standard-user.ps1
+
+      - name: Package the tested executable
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = ([xml](Get-Content -Raw Directory.Build.props)).Project.PropertyGroup.Version
+          $package = "windows-optimizer-$version-win-x64.zip"
+          Get-ChildItem out/win-x64 -Filter '*.pdb' | Remove-Item
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, DOTNET-LICENSE.txt, DOTNET-THIRD-PARTY.txt, RELEASE_NOTES.md -Destination out/win-x64
+          New-Item -ItemType Directory -Path out/rc | Out-Null
+          Compress-Archive -Path out/win-x64/* -DestinationPath "out/rc/$package"
+          $zipHash = (Get-FileHash -Algorithm SHA256 "out/rc/$package").Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash -Algorithm SHA256 out/win-x64/WindowsOptimizer.exe).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $PWD 'out/rc/SHA256SUMS'), "$zipHash  $package`n$exeHash  WindowsOptimizer.exe`n")
+          Copy-Item out/win-x64/WindowsOptimizer.exe out/rc/WindowsOptimizer.exe
+          "$env:GITHUB_SHA" | Set-Content -Encoding ascii out/rc/SOURCE_COMMIT
+          if ((Get-Item "out/rc/$package").Length -gt 1MB) { throw "Package exceeds the one MiB artifact ceiling." }
+          Get-Content out/rc/SHA256SUMS
+
+      - name: Store the validation package privately for one day
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-optimizer-rc-win-x64
+          path: out/rc/
+          if-no-files-found: error
+          retention-days: 1

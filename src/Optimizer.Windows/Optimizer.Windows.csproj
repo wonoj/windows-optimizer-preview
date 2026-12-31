@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion>
+    <RollForward>LatestPatch</RollForward>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>WindowsOptimizer</AssemblyName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(QualifyNativeQuarantine)' == 'true'">
+    <DefineConstants>$(DefineConstants);QUALIFY_NATIVE_QUARANTINE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(QualifyDownloadArchives)' == 'true'">
+    <DefineConstants>$(DefineConstants);QUALIFY_DOWNLOAD_ARCHIVES</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Optimizer.Tests" />
+    <ProjectReference Include="../Optimizer.Core/Optimizer.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(NativeSafetyTests)' == 'true'">
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(NativeSafetyTests)' == 'true'">
+    <ProjectReference Include="../../src/Optimizer.Windows/Optimizer.Windows.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(NativeSafetyTests)' != 'true'">
+    <Compile Remove="NativeProtectionTests.cs;NativeQuarantineTests.cs;NativeDownloadTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Optimizer.Core/Optimizer.Core.csproj" />
+  </ItemGroup>
+</Project>
